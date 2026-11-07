@@ -36,15 +36,16 @@ public final class Ripper {
 
     private var isBluRay: Bool { disc.kind == .bluray }
 
-    private func probe(_ reader: TitleSource, _ plan: ReadPlan) async throws -> StreamProbe {
+    private func probe(_ reader: TitleSource, _ plan: ReadPlan, cancel: CancelToken = CancelToken()) async throws -> StreamProbe {
         // A Blu-ray's streams run at up to 48 Mbit/s and carry sound formats that need a few seconds to identify.
         let size = isBluRay ? "30M" : "20M"
         let result = try await FFmpegRunner.run(
             ffprobe, ["-v", "error", "-probesize", size, "-analyzeduration", "20M", "-show_streams", "-show_format",
                       "-of", "json"] + CommandBuilder.formatArguments(isBluRay: isBluRay)
                 + ["-i", "pipe:0"],
-            feed: { try reader.stream(plan, to: $0, maxBytes: self.isBluRay ? 32_000_000 : 12_000_000, tap: nil, cancel: { false }) },
-            cancel: CancelToken())
+            feed: { try reader.stream(plan, to: $0, maxBytes: self.isBluRay ? 32_000_000 : 12_000_000, tap: nil, cancel: { cancel.isCancelled }) },
+            cancel: cancel)
+        if cancel.isCancelled { throw DVDError.cancelled }
         guard let root = try? JSONSerialization.jsonObject(with: result.stdout) as? [String: Any],
               let streams = root["streams"] as? [[String: Any]], !streams.isEmpty else {
             throw DVDError.message("Could not read the video from this title.")
@@ -71,12 +72,16 @@ public final class Ripper {
     }
 
     /// PNG data for the frame at `time`. `edited` applies crop, rotation, colour and watermark.
+    /// `cancel` stops the picture being made: the read of the drive ends after the sector request in progress and the
+    /// call throws `DVDError.cancelled`. The drive reads one thing at a time, so a preview that goes on while a rip
+    /// starts takes half the drive's speed from it.
     public func previewFrame(title: DVDTitle, at time: TimeInterval, edit: EditOptions, edited: Bool,
-                             probe known: StreamProbe? = nil) async throws -> Data {
+                             probe known: StreamProbe? = nil, cancel: CancelToken = CancelToken()) async throws -> Data {
         let reader = try disc.titleReader(for: title)
         let plan = reader.plan(from: max(0, min(time, title.duration - 0.5)))
         let probe: StreamProbe
-        if let known { probe = known } else { probe = try await self.probe(reader, plan) }
+        if let known { probe = known } else { probe = try await self.probe(reader, plan, cancel: cancel) }
+        if cancel.isCancelled { throw DVDError.cancelled }
         let watermark = edited && edit.watermark.isActive ? try WatermarkRenderer.render(edit.watermark) : nil
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("frame-\(UUID().uuidString).png")
         defer {
@@ -85,8 +90,9 @@ public final class Ripper {
         }
         let args = CommandBuilder.previewArguments(edit: edit, probe: probe, leadIn: plan.leadIn + probe.videoDelay,
                                                    edited: edited, watermark: watermark, output: output, isBluRay: isBluRay)
-        let result = try await FFmpegRunner.run(ffmpeg, args, feed: { try reader.stream(plan, to: $0, maxBytes: nil, tap: nil, cancel: { false }) },
-                                                cancel: CancelToken())
+        let result = try await FFmpegRunner.run(ffmpeg, args, feed: { try reader.stream(plan, to: $0, maxBytes: nil, tap: nil, cancel: { cancel.isCancelled }) },
+                                                cancel: cancel)
+        if cancel.isCancelled { throw DVDError.cancelled }
         guard let data = try? Data(contentsOf: output), !data.isEmpty else {
             throw DVDError.ffmpegFailed(Self.tail(result.stderr))
         }

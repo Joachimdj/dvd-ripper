@@ -4,6 +4,9 @@ public enum DVDError: LocalizedError {
     case notADVD(String)
     case badIFO(String)
     case copyProtected
+    /// macOS does not let this app read the disc's files (the privacy permission for removable volumes was refused or never
+    /// answered). Without this case the disc just looks empty: "no VIDEO_TS" or no disc in the list at all.
+    case accessDenied(String)
     /// A Blu-ray that cannot be read yet or at all (encrypted, BD+, Ultra HD); the text says why and what to do.
     case discLocked(String)
     /// The drive could not read a part of the disc (damage, dirt, or areas made unreadable on purpose).
@@ -21,6 +24,8 @@ public enum DVDError: LocalizedError {
             return "The DVD structure file \(file) is damaged or unsupported."
         case .copyProtected:
             return "This disc is copy-protected (CSS-scrambled) and could not be unlocked. DVD Ripper unscrambles discs with the libdvdread and libdvdcss libraries; install them with “brew install libdvdread libdvdcss”, or check that the disc is clean and the drive connected."
+        case .accessDenied(let name):
+            return "macOS is not letting DVD Ripper read “\(name)”: the app has not been given permission to open its files."
         case .discLocked(let message):
             return message
         case .unreadable(let where_):
@@ -49,6 +54,10 @@ extension DVDError {
             return ["Wipe the disc clean with a soft cloth, from the centre outwards, and try again.",
                     "Try another drive: drives differ a lot in how well they read damaged discs.",
                     "To go on without the unreadable parts, raise “Skip up to … unreadable sectors” in Preferences (or use --skip with dvdtool). The rip then leaves them out and lists where; each one costs the drive minutes of retrying."]
+        case .accessDenied:
+            return ["Answer “Allow” in the macOS dialog about removable volumes (it can be hidden behind other windows).",
+                    "Or open System Settings ▸ Privacy & Security ▸ Files & Folders, and switch on Removable Volumes for DVD Ripper. Then press Check again.",
+                    "If DVD Ripper is not in that list, run “tccutil reset SystemPolicyRemovableVolumes local.dvdripper.app” in Terminal and open the app again."]
         case .discLocked:
             return ["The banner at the top of the window says what is missing."]
         case .ffmpegMissing:

@@ -102,6 +102,8 @@ final class AppModel: ObservableObject {
     @Published var disc: DVDDisc?
     @Published var items: [TitleItem] = []
     @Published var mountedDiscs: [URL] = []
+    /// Discs in a drive that macOS will not let the app read (the removable-volumes permission was refused or never answered).
+    @Published var accessDenied: [URL] = []
     @Published var profile: OutputProfile
     @Published var settings: EncodeSettings
     @Published var outputDir: URL
@@ -117,6 +119,9 @@ final class AppModel: ObservableObject {
     /// How many unreadable sectors of a DVD a rip may leave out (0: none; the rip then stops at the first). Each one costs
     /// the drive minutes of retrying, so the default is modest.
     @Published var skipLimit: Int { didSet { defaults.set(skipLimit, forKey: "skipLimit") } }
+    /// Eject the disc when a rip has finished without a failure (and was not cancelled). Only a disc in an optical drive is
+    /// ejected: an ISO image or a folder stays loaded.
+    @Published var ejectWhenDone = true { didSet { defaults.set(ejectWhenDone, forKey: "ejectWhenDone") } }
     /// Set when a rip left sectors out: shown in an alert with where the glitches are.
     @Published var noticeMessage: String?
     /// Set while the drive has been busy with one read for a long time (it is retrying a damaged spot).
@@ -148,6 +153,8 @@ final class AppModel: ObservableObject {
     private var cancelToken = CancelToken()
     private var activity: NSObjectProtocol?
     private var thumbnailTask: Task<Void, Never>?
+    /// Cuts off the preview picture that is being made (see `stopPreviews`).
+    private var previewToken = CancelToken()
     /// The test hooks (DVDRIPPER_OPEN and friends) use their own settings, so scripted runs never change
     /// what a person has chosen in the app.
     private let defaults: UserDefaults = ProcessInfo.processInfo.environment["DVDRIPPER_OPEN"] != nil
@@ -165,6 +172,7 @@ final class AppModel: ObservableObject {
         }
         plexNaming = defaults.bool(forKey: "plexNaming")
         skipLimit = defaults.object(forKey: "skipLimit") as? Int ?? 10
+        ejectWhenDone = defaults.object(forKey: "ejectWhenDone") as? Bool ?? true
         keyDatabasePath = defaults.string(forKey: "keydbPath")
         BluRayKeys.keyDatabasePath = keyDatabasePath
         ffmpegMissing = FFmpegTool.locate("ffmpeg") == nil || FFmpegTool.locate("ffprobe") == nil
@@ -176,6 +184,14 @@ final class AppModel: ObservableObject {
                     self?.closeIfVolumeGone()
                     self?.refreshDiscs(autoload: true)
                 }
+            }
+        }
+        // The permission question is answered in a system dialog or in System Settings; coming back to the app is the
+        // moment to look again, so the disc loads by itself once access is given.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.accessDenied.isEmpty else { return }
+                self.refreshDiscs(autoload: true)
             }
         }
         // An ISO is mounted behind the scenes; detach it when the app quits so nothing is left attached.
@@ -198,7 +214,7 @@ final class AppModel: ObservableObject {
         if note != driveNote { driveNote = note }
         if busy > 15, !previewsPaused {
             previewsPaused = true
-            thumbnailTask?.cancel()
+            stopPreviews()
         }
     }
 
@@ -315,7 +331,15 @@ final class AppModel: ObservableObject {
 
     func refreshDiscs(autoload: Bool) {
         mountedDiscs = DiscSource.mountedDiscs()
+        accessDenied = DiscSource.accessDeniedVolumes()
         if autoload, disc == nil, !isLoading, let first = mountedDiscs.first { open(first) }
+    }
+
+    /// Opens the System Settings page where the permission for removable volumes is switched on.
+    func openPrivacySettings() {
+        let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_RemovableVolumes"
+        if let url = URL(string: pane), NSWorkspace.shared.open(url) { return }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security") { NSWorkspace.shared.open(url) }
     }
 
     func open(_ url: URL) {
@@ -335,7 +359,7 @@ final class AppModel: ObservableObject {
     }
 
     private func setDisc(_ new: DVDDisc) {
-        thumbnailTask?.cancel()
+        stopPreviews()
         disc?.close()
         disc = new
         chooseProfile(for: new.kind)
@@ -413,7 +437,7 @@ final class AppModel: ObservableObject {
 
     func closeDisc() {
         guard !isRipping else { return }
-        thumbnailTask?.cancel()
+        stopPreviews()
         disc?.close()
         disc = nil
         items = []
@@ -431,21 +455,40 @@ final class AppModel: ObservableObject {
         if ripper != nil { loadThumbnails() }
     }
 
-    private func loadThumbnails() {
+    /// Stops the preview pictures: no new ones, and the one being made is cut off now. A preview reads from the drive, and a
+    /// drive reads one thing at a time, so one that goes on while a rip starts takes half the drive's speed from it (a
+    /// DVD rip ran at 0.6× real time for its first minutes instead of 1.7×).
+    private func stopPreviews() {
         thumbnailTask?.cancel()
+        previewToken.cancel()
+    }
+
+    private func loadThumbnails() {
+        stopPreviews()
         previewsPaused = false
         guard let ripper else { return }
-        // The titles that are listed by default first; the short ones (menus, clips) only after.
-        let list = items.filter { !$0.isShort } + items.filter(\.isShort)
+        let token = CancelToken()
+        previewToken = token
+        // The titles that are listed by default first; the short ones (menus, clips) only after. Those that have a picture
+        // already (this runs again after a rip) are left alone.
+        let list = (items.filter { !$0.isShort } + items.filter(\.isShort)).filter { $0.thumbnail == nil }
         thumbnailTask = Task {
             for item in list where item.title.duration > 1 {
-                if Task.isCancelled || self.previewsPaused { return }
+                if Task.isCancelled || token.isCancelled || self.previewsPaused { return }
                 let time = min(item.title.duration * 0.1, 90)
-                if let data = try? await ripper.previewFrame(title: item.title, at: time, edit: EditOptions(), edited: false) {
+                if let data = try? await ripper.previewFrame(title: item.title, at: time, edit: EditOptions(), edited: false, cancel: token) {
                     item.thumbnail = NSImage(data: data)
                 }
             }
         }
+    }
+
+    /// After a rip: the pictures that were cut off when it started, or never made, are made now. Not when the drive turned
+    /// out to be slow on this disc (`previewsPaused`): previews are risky reads there.
+    private func resumePreviews() {
+        guard disc != nil, ripper != nil, !previewsPaused, !isRipping,
+              items.contains(where: { $0.thumbnail == nil && $0.title.duration > 1 }) else { return }
+        loadThumbnails()
     }
 
     func probe(for item: TitleItem) async throws -> StreamProbe {
@@ -553,10 +596,13 @@ final class AppModel: ObservableObject {
         let profile = profile, settings = settings, folder = outputDir
         let merge = mergeTitles && chosen.count > 1 && !profile.container.isDiscCopy
         let naming = self.naming
+        // A scripted run (the test hooks) leaves the disc in unless DVDRIPPER_EJECT is set.
+        let env = ProcessInfo.processInfo.environment
+        let ejectAfter = ejectWhenDone && (env["DVDRIPPER_OPEN"] == nil || env["DVDRIPPER_EJECT"] != nil)
         let subtitlesOn = profile.container.supportsSubtitles && !merge
         // With Plex naming the longest chosen title is the movie; any others become extras.
         let mainItem = chosen.max { $0.trimmedDuration < $1.trimmedDuration }
-        thumbnailTask?.cancel()          // no new previews while ripping: the drive reads one thing at a time
+        stopPreviews()                   // no previews while ripping, and none still running: the drive reads one thing at a time
         cancelToken = CancelToken()
         let token = cancelToken
         isRipping = true
@@ -579,11 +625,14 @@ final class AppModel: ObservableObject {
                                                          reason: "Ripping a disc")
 
         Task {
+            var shouldEject = false
             defer {
                 isRipping = false
                 pace = nil
                 if let activity { ProcessInfo.processInfo.endActivity(activity) }
                 activity = nil
+                // The drive is let go of first (the rip is over), then the disc comes out; otherwise the previews go on.
+                if shouldEject { ejectAfterRip() } else { resumePreviews() }
             }
             var done: [URL] = []
             var mainURL: URL?
@@ -702,10 +751,24 @@ final class AppModel: ObservableObject {
                     noticeMessage = warnings.joined(separator: "\n\n") + "\n\nThe unreadable parts could not be recovered. If this disc matters, clean it and rip it again."
                 }
                 NSSound(named: "Glass")?.play()
+                shouldEject = ejectAfter
             } else {
                 summary = "\(done.count) done, \(failures) failed."
             }
         }
+    }
+
+    /// Ejects the disc after a rip that finished without a failure. Only a disc in an optical drive goes out: an ISO image
+    /// or a folder stays loaded, and the previews that the rip cut off are made. The rip's summary line is kept (closing
+    /// the disc would clear it), so the window still says what was done.
+    private func ejectAfterRip() {
+        guard let disc, disc.isVolume, disc.mountPoint == nil, DiscSource.isOpticalVolume(disc.root) else {
+            resumePreviews()
+            return
+        }
+        let kept = summary
+        ejectDisc()
+        summary = kept
     }
 
     /// Records why a title failed: on the title (the red mark opens it), as the latest failure, and in the log.

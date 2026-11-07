@@ -138,6 +138,11 @@ struct PreferencesView: View {
                 LabeledContent("Save to") { Text(model.outputDir.path).foregroundStyle(.secondary) }
                 Button("Choose folder…") { model.chooseOutputFolder() }
             }
+            Section("After a rip") {
+                Toggle("Eject the disc when the rip is finished", isOn: $model.ejectWhenDone)
+                Text("Only a disc in the drive, and only when every title was ripped without a failure; a cancelled or failed rip leaves it in. An ISO image or a folder stays loaded.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Damaged DVDs") {
                 Stepper("Skip up to \(model.skipLimit) unreadable sector\(model.skipLimit == 1 ? "" : "s") per rip", value: $model.skipLimit, in: 0...200)
                 Text("When the drive cannot read part of a DVD, the rip can go on without those sectors (a short glitch in picture or sound, listed when the rip ends) instead of stopping. Each unreadable sector costs the drive minutes of retrying. 0 stops at the first.")
@@ -157,6 +162,6 @@ struct PreferencesView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 580)
+        .frame(width: 560, height: 670)
     }
 }

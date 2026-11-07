@@ -56,7 +56,10 @@ reads the disc one request at a time, so everything else waits behind it, includ
 The app says so instead of showing a silent "Starting…": *"The drive has been retrying one read for 2 min 10 s, probably at a
 damaged spot…"*, under the disc's name or in the footer. After 15 seconds of that it also stops making preview pictures on
 that disc ("Previews paused"), since each one is a read at an arbitrary place, and it never makes previews while a rip is
-starting. The wait itself cannot be shortened or cancelled: the request is inside the drive. (Cancel still stops the rip.)
+starting. A preview that is still being made when the rip starts is cut off at once, since the drive reads one thing at a
+time and a preview that went on took half of its speed from a rip for the first minutes (0.6× real time instead of 1.7×);
+the pictures that are missing are made after the rip. (`DVDRIPPER_RIP_DELAY=<s>` starts a scripted rip that long after the
+disc has loaded, to test this.) The wait itself cannot be shortened or cancelled: the request is inside the drive. (Cancel still stops the rip.)
 The preview/trim seek gives up at the first unreadable spot and reads from the start of the cell instead of probing a dozen
 more. A sector that cannot be read when the disc is first checked no longer makes the disc "copy-protected": through
 libdvdread that means damage, so the rip decides (skip it, or stop with the explanation); only a disc where *nothing* can
@@ -192,8 +195,21 @@ brew install libaacs                   # only needed for AACS-encrypted Blu-rays
 
 Your ffmpeg does not need Blu-ray support: DVD Ripper reads the disc itself and gives ffmpeg a plain stream.
 
-The app is signed ad hoc, which is enough to run on the Mac that built it. macOS will ask once for access to
-removable volumes the first time you load a physical disc.
+`Tools/build_app.sh` signs the app with the first Apple Development / Developer ID certificate in your keychain
+(or the one in `CODESIGN_IDENTITY`; `CODESIGN_IDENTITY=-` signs ad hoc). macOS will ask once for access to removable
+volumes the first time you load a physical disc, and remembers the answer as long as the signature stays the same.
+With an ad-hoc signature every rebuild is a new app to macOS, which asks again.
+
+**The disc does not show up, or the red "macOS is not letting DVD Ripper read …" banner appears:** the permission for
+removable volumes was refused or never answered (the dialog can be hidden behind other windows). Answer Allow, or
+switch on Removable Volumes for DVD Ripper under System Settings ▸ Privacy & Security ▸ Files & Folders; the disc then
+loads by itself when you return to the app. If DVD Ripper is not in that list, reset the question and open the app again:
+
+```bash
+tccutil reset SystemPolicyRemovableVolumes local.dvdripper.app
+```
+
+The command-line `dvdtool` is not affected: it runs with the permissions of the Terminal it is started from.
 
 ## Using it
 
@@ -209,6 +225,8 @@ removable volumes the first time you load a physical disc.
    take snapshots.
 4. Choose an **output format** (gear button for encoder, quality, resolution, frame rate, audio settings),
    a **Save to** folder, and press **Rip Selected**.
+   **When the rip has finished without a failure, the disc is ejected** (a disc in the drive only; an ISO image or a
+   folder stays loaded, and a cancelled or failed rip leaves the disc in). Switch it off under *Preferences ▸ After a rip*.
    While it runs, the footer shows the speed (for example "7.9× real time") and about how long is left, measured over the
    last 20 seconds; the finished message says how long the rip took. A 2-hour film at 10× real time takes 12 minutes.
 

@@ -12,6 +12,32 @@ public enum DiscSource {
         return volumes.filter { DVDFiles.find($0, "VIDEO_TS") != nil || DVDFiles.find($0, "BDMV") != nil }
     }
 
+    /// Whether `error` is macOS refusing to let this app read something: the privacy permission for removable volumes (or
+    /// for Documents, Desktop...) that was refused or never answered, or plain file permissions.
+    public static func isPermissionDenied(_ error: Error) -> Bool {
+        let e = error as NSError
+        if e.domain == NSCocoaErrorDomain, e.code == NSFileReadNoPermissionError { return true }
+        if e.domain == NSPOSIXErrorDomain, e.code == Int(EPERM) || e.code == Int(EACCES) { return true }
+        if let underlying = e.userInfo[NSUnderlyingErrorKey] as? NSError { return isPermissionDenied(underlying) }
+        return false
+    }
+
+    /// Discs in an optical drive whose files macOS will not let this app list. `mountedDiscs()` cannot see these: a folder
+    /// it may not read looks the same as one without a VIDEO_TS in it, so without this the disc just never shows up.
+    /// Only optical volumes are probed, so no permission question is raised for an unrelated USB disk.
+    public static func accessDeniedVolumes() -> [URL] {
+        let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]) ?? []
+        return volumes.filter { volume in
+            guard isOpticalVolume(volume) else { return false }
+            do {
+                _ = try FileManager.default.contentsOfDirectory(atPath: volume.path)
+                return false
+            } catch {
+                return isPermissionDenied(error)
+            }
+        }
+    }
+
     /// Accepts a mounted disc, a folder that contains VIDEO_TS or BDMV, a VIDEO_TS or BDMV folder itself, or an ISO image.
     public static func open(_ url: URL) throws -> DVDDisc {
         var isDirectory: ObjCBool = false
@@ -35,6 +61,13 @@ public enum DiscSource {
         }
 
         do {
+            // DVDFiles.find treats a folder it may not list as an empty one, which would end in "no VIDEO_TS or BDMV folder".
+            // Say what is really wrong.
+            do {
+                _ = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            } catch {
+                if isPermissionDenied(error) { throw DVDError.accessDenied(name) }
+            }
             if let bdmv = DVDFiles.find(root, "BDMV") {
                 let env = ProcessInfo.processInfo.environment
                 let (bluray, titles, access) = try BluRayAccess.open(root: root, bdmv: bdmv) { text in

@@ -14,6 +14,7 @@ struct ContentView: View {
             header
             Divider()
             if model.ffmpegMissing { FFmpegBanner(model: model) }
+            if let volume = model.accessDenied.first, model.disc == nil { AccessDeniedBanner(model: model, volume: volume) }
             if let disc = model.disc {
                 switch disc.access {
                 case .locked(let installed): ProtectedBanner(model: model, libraryInstalled: installed)
@@ -402,6 +403,29 @@ struct ProtectedBanner: View {
         }
         .padding(12)
         .background(Color.orange.opacity(0.12))
+    }
+}
+
+/// The disc is in the drive but macOS has not given the app access to its files, so it cannot even be listed. Without this
+/// banner the disc simply never appears, with no message.
+struct AccessDeniedBanner: View {
+    @ObservedObject var model: AppModel
+    let volume: URL
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "hand.raised.fill").foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("macOS is not letting DVD Ripper read “\(volume.lastPathComponent.trimmingCharacters(in: .whitespaces))”").font(.headline)
+                Text("The disc is in the drive, but the app has not been given access to removable volumes. Answer Allow in the macOS dialog (it can be hidden behind other windows), or switch on Removable Volumes for DVD Ripper under Privacy & Security ▸ Files & Folders. The disc loads by itself when you come back here.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button("Open Settings") { model.openPrivacySettings() }
+            Button("Check again") { model.refreshDiscs(autoload: true) }
+        }
+        .padding(12)
+        .background(Color.red.opacity(0.10))
     }
 }
 

@@ -31,6 +31,8 @@ struct DVDRipperApp: App {
 ///   DVDRIPPER_OPEN=<path>          load a disc, folder or ISO at launch
 ///   DVDRIPPER_SHEET=edit|settings  open that sheet once the disc has loaded
 ///   DVDRIPPER_RIP=1                rip the selected titles, print a report, quit
+///     DVDRIPPER_RIP_DELAY=<s> waits that long after the disc has loaded before the rip starts, so that the preview
+///     pictures are being made when it does (they must be cut off, not left to share the drive with the rip)
 ///     DVDRIPPER_ALL=1 selects every title, DVDRIPPER_MERGE=1 merges them,
 ///     DVDRIPPER_PROFILE=<id> picks the format (see `dvdtool profiles`), DVDRIPPER_OUT=<folder>,
 ///     DVDRIPPER_PLEX_TITLE=<title> and DVDRIPPER_PLEX_YEAR=<year> turn on Plex naming
@@ -41,6 +43,8 @@ struct DVDRipperApp: App {
 ///   DVDRIPPER_SKIP=<n> sets how many unreadable sectors a rip may leave out, and DVDRIPPER_FAKE_BAD_SECTORS=1:700,1:701
 ///     (title set:sector) makes those sectors unreadable through libdvdread, to test the skipping on a disc that is fine
 ///   DVDRIPPER_FAKE_SLOW_READ=1:300:25 makes the first read of sector 300 (title set 1) take 25 s, like a drive retrying a damaged spot
+///   DVDRIPPER_EJECT=1 lets a scripted rip eject the disc when it has finished, as the app does (scripted runs leave it in
+///     otherwise); use it with DVDRIPPER_STAY=1, since the eject goes on after the report is printed
 ///   DVDRIPPER_STAY=1 keeps the app open after a scripted rip, and DVDRIPPER_SHOW_FAILURE=1 opens the explanation of a
 ///     failed title (both for screenshots)
 ///   DVDRIPPER_DEBUG=1 prints what was decided about copy protection
@@ -64,6 +68,9 @@ enum TestHooks {
             model.applyLanguages()
         }
         guard env["DVDRIPPER_RIP"] != nil else { return }
+        if let delay = env["DVDRIPPER_RIP_DELAY"].flatMap(Double.init), delay > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        }
         if let folder = env["DVDRIPPER_OUT"] { model.outputDir = URL(fileURLWithPath: folder) }
         model.hideShortTitles = false
         if env["DVDRIPPER_ALL"] != nil { model.selectAll(true) }

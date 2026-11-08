@@ -24,6 +24,16 @@ struct ContentView: View {
                 }
             }
             content
+                .overlay {
+                    // Loading another disc while one is open: the list stays visible behind the box.
+                    if model.disc != nil, !model.isRipping, model.isLoading || !model.stages.isEmpty {
+                        StageBox(model: model).shadow(radius: 14)
+                    }
+                }
+            if model.isRipping {
+                Divider()
+                StageBox(model: model, compact: true)
+            }
             Divider()
             Footer(model: model, showSettings: $showSettings)
         }
@@ -148,7 +158,11 @@ struct ContentView: View {
 
     @ViewBuilder private var content: some View {
         if model.disc == nil {
-            EmptyState(model: model)
+            if model.isLoading || !model.stages.isEmpty {
+                StageBox(model: model).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                EmptyState(model: model)
+            }
         } else {
             VStack(spacing: 0) {
                 HStack(spacing: 14) {
@@ -371,6 +385,62 @@ struct StatusView: View {
                 if let failure { FailureDetails(failure: failure) } else {
                     Text(message).padding(16).frame(width: 420, alignment: .leading)
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Stage box
+
+/// Says which step the app is at while it reads a disc, rips or ejects: the steps so far with what each took, and the one
+/// that is running with what it is doing. Some steps take minutes (a drive fetching a disc's keys), and without this the
+/// window only shows a spinner.
+struct StageBox: View {
+    @ObservedObject var model: AppModel
+    var compact = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            Text(model.stageHeading).font(.headline)
+            if model.stages.isEmpty {
+                // Loading has begun but the engine has not reported its first step yet.
+                StageRow(stage: StageEntry(title: "Starting…", detail: nil))
+            }
+            ForEach(model.stages) { stage in StageRow(stage: stage) }
+        }
+        .padding(14)
+        .frame(maxWidth: compact ? .infinity : 520, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.25)))
+        .padding(compact ? EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16) : EdgeInsets())
+        .animation(.default, value: model.stages.count)
+    }
+}
+
+private struct StageRow: View {
+    let stage: StageEntry
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Group {
+                if stage.finished != nil {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .frame(width: 18, height: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stage.title).fontWeight(stage.finished == nil ? .semibold : .regular)
+                if stage.finished == nil, let detail = stage.detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 12)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let seconds = (stage.finished ?? context.date).timeIntervalSince(stage.started)
+                Text(seconds < 1 ? "< 1 s" : formatElapsed(seconds))
+                    .monospacedDigit().foregroundStyle(.secondary)
             }
         }
     }

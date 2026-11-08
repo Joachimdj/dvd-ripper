@@ -1,6 +1,10 @@
 import DiskArbitration
 import Foundation
 
+/// Tells which step a long job (loading a disc, ripping) has reached: a short title and, for a step that can take a while,
+/// what it is doing and why. May be called from any thread; the window shows the steps in its stage box.
+public typealias StageReport = @Sendable (_ title: String, _ detail: String?) -> Void
+
 /// Finds DVDs and Blu-rays (mounted discs, VIDEO_TS / BDMV folders, ISO images) and turns them into `DVDDisc`s.
 public enum DiscSource {
     private static let imageExtensions: Set<String> = ["iso", "img", "dmg", "cdr", "toast"]
@@ -39,7 +43,7 @@ public enum DiscSource {
     }
 
     /// Accepts a mounted disc, a folder that contains VIDEO_TS or BDMV, a VIDEO_TS or BDMV folder itself, or an ISO image.
-    public static func open(_ url: URL) throws -> DVDDisc {
+    public static func open(_ url: URL, stage: StageReport? = nil) throws -> DVDDisc {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
             throw DVDError.notADVD("\(url.lastPathComponent) does not exist")
@@ -52,6 +56,7 @@ public enum DiscSource {
             guard imageExtensions.contains(url.pathExtension.lowercased()) else {
                 throw DVDError.notADVD("choose a DVD or Blu-ray folder, a disc or an ISO image")
             }
+            stage?("Mounting the disc image", "Attaches the image read-only; the file is not changed")
             mountPoint = try mountImage(url)
             root = mountPoint!
             name = url.deletingPathExtension().lastPathComponent
@@ -63,12 +68,14 @@ public enum DiscSource {
         do {
             // DVDFiles.find treats a folder it may not list as an empty one, which would end in "no VIDEO_TS or BDMV folder".
             // Say what is really wrong.
+            stage?("Opening the disc", nil)
             do {
                 _ = try FileManager.default.contentsOfDirectory(atPath: root.path)
             } catch {
                 if isPermissionDenied(error) { throw DVDError.accessDenied(name) }
             }
             if let bdmv = DVDFiles.find(root, "BDMV") {
+                stage?("Reading the Blu-ray playlists", "Also checks whether the disc is encrypted")
                 let env = ProcessInfo.processInfo.environment
                 let (bluray, titles, access) = try BluRayAccess.open(root: root, bdmv: bdmv) { text in
                     if env["DVDRIPPER_DEBUG"] != nil { try? FileHandle.standardError.write(contentsOf: Data("[bluray] \(text)\n".utf8)) }
@@ -79,11 +86,12 @@ public enum DiscSource {
             guard let videoTS = DVDFiles.find(root, "VIDEO_TS") else {
                 throw DVDError.notADVD("no VIDEO_TS or BDMV folder in \(root.lastPathComponent)")
             }
+            stage?("Reading titles and chapters", nil)
             let titles = try IFOParser.parseTitles(videoTS: videoTS)
             // Only the places the feature-length titles play are tested (a disc of nothing but short titles: all of it).
             // libdvdread opens the image file itself, or the mounted disc / folder.
             let (access, reader) = ProtectionCheck.evaluate(videoTS: videoTS, source: isDirectory.boolValue ? root : url,
-                                                            plan: ProtectionCheck.samplePlan(titles))
+                                                            plan: ProtectionCheck.samplePlan(titles), stage: stage)
             return DVDDisc(name: cleanName(name), videoTS: videoTS, titles: titles, mountPoint: mountPoint, access: access, reader: reader,
                            isVolume: isVolume(root))
         } catch {

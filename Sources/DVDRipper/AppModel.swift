@@ -41,6 +41,15 @@ func formatElapsed(_ seconds: TimeInterval) -> String {
     return "\(max(s, 1)) s"
 }
 
+/// One step of loading a disc, ripping or ejecting, as the stage box lists it: running until `finished` is set.
+struct StageEntry: Identifiable {
+    let id = UUID()
+    let title: String
+    let detail: String?
+    let started = Date()
+    var finished: Date?
+}
+
 struct LanguageChoice: Identifiable, Hashable {
     let code: String      // two-letter code, or "und" when the disc does not say
     let name: String
@@ -135,6 +144,10 @@ final class AppModel: ObservableObject {
     /// The KEYDB.cfg the user chose for encrypted Blu-rays (DVD Ripper does not come with keys).
     @Published var keyDatabasePath: String? { didSet { defaults.set(keyDatabasePath, forKey: "keydbPath"); BluRayKeys.keyDatabasePath = keyDatabasePath } }
     @Published var isLoading = false
+    /// The steps of what is going on (loading a disc, a rip, ejecting), oldest first, for the stage box; empty when idle.
+    @Published var stages: [StageEntry] = []
+    @Published var stageHeading = ""
+    private var stageGeneration = 0
     @Published var isRipping = false
     @Published var progress = 0.0
     @Published var summary: String?
@@ -347,14 +360,60 @@ final class AppModel: ObservableObject {
         isLoading = true
         summary = nil
         lastSource = url
+        startStages("Reading the disc")
+        let report = stageReporter()
         Task {
             do {
-                let opened = try await Task.detached { try DiscSource.open(url) }.value
+                let opened = try await Task.detached { try DiscSource.open(url, stage: report) }.value
                 setDisc(opened)
             } catch {
                 errorMessage = error.localizedDescription
             }
             isLoading = false
+            endStages()
+        }
+    }
+
+    // MARK: Stages (the stage box)
+
+    /// What the first step of a rip is waiting for: the drive reads one thing at a time, so a preview picture that is still
+    /// being read (or a drive that is slow to answer) comes first.
+    private let waitingForDrive = "Waits for anything else that is still reading the disc, such as a preview picture"
+
+    /// Starts a new list of steps under `heading`.
+    private func startStages(_ heading: String) {
+        stageGeneration += 1
+        stageHeading = heading
+        stages = []
+    }
+
+    /// A new step begins: the one that was running is finished.
+    private func beginStage(_ title: String, detail: String? = nil) {
+        let now = Date()
+        if let last = stages.indices.last, stages[last].finished == nil { stages[last].finished = now }
+        stages.append(StageEntry(title: title, detail: detail))
+        if ProcessInfo.processInfo.environment["DVDRIPPER_DEBUG"] != nil {
+            try? FileHandle.standardError.write(contentsOf: Data("[stage] \(stageHeading): \(title)\n".utf8))
+        }
+    }
+
+    /// Everything is done (or has failed): the box goes away, and a step that is reported late is ignored.
+    private func endStages() {
+        stageGeneration += 1
+        stages = []
+    }
+
+    /// For the engine, which calls from other threads: the steps are applied on the main thread, in the order they came.
+    /// A report that belongs to a list that has ended or been replaced (a late one from the title before) is dropped.
+    private func stageReporter() -> StageReport {
+        let generation = stageGeneration
+        return { [weak self] title, detail in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.stageGeneration == generation else { return }
+                    self.beginStage(title, detail: detail)
+                }
+            }
         }
     }
 
@@ -419,12 +478,15 @@ final class AppModel: ObservableObject {
     func eject(volume: URL) {
         if let disc, disc.root.standardizedFileURL.path == volume.standardizedFileURL.path { return ejectDisc() }
         guard DiscSource.isOpticalVolume(volume) else { return }
+        startStages("Ejecting")
+        beginStage("Ejecting the disc", detail: "The drive lets go of it and opens the tray")
         Task.detached { [weak self] in
             do {
                 try NSWorkspace.shared.unmountAndEjectDevice(at: volume)
             } catch {
                 await self?.show("“\(volume.lastPathComponent)” could not be ejected: \(error.localizedDescription)")
             }
+            await self?.endStages()
         }
     }
 
@@ -631,6 +693,7 @@ final class AppModel: ObservableObject {
                 pace = nil
                 if let activity { ProcessInfo.processInfo.endActivity(activity) }
                 activity = nil
+                endStages()
                 // The drive is let go of first (the rip is over), then the disc comes out; otherwise the previews go on.
                 if shouldEject { ejectAfterRip() } else { resumePreviews() }
             }
@@ -651,6 +714,9 @@ final class AppModel: ObservableObject {
 
             do {
                 if profile.container.isDiscCopy {
+                    startStages("Copying the disc")
+                    beginStage(profile.container == .iso ? "Making the ISO image" : "Copying the files",
+                               detail: "The progress bar below shows how far it has got")
                     let url = try await Task.detached {
                         let sink: (Double) -> Void = { value in Task { @MainActor in self.progress = value; self.ripAdvanced(done: value) } }
                         return profile.container == .iso
@@ -661,9 +727,11 @@ final class AppModel: ObservableObject {
                 } else if merge {
                     let ripItems = chosen.map { RipItem(title: $0.title, edit: $0.edit, audioStreamIDs: $0.audioIDs) }
                     chosen.forEach { $0.state = .working(0) }
+                    startStages("Merging \(chosen.count) titles")
+                    beginStage("Getting the drive ready", detail: waitingForDrive)
                     let outcome = try await ripper.ripMerged(ripItems, profile: profile, settings: settings, outputDir: folder, naming: naming,
                                                           skipLimit: skipLimit, onSkip: { count in Task { @MainActor in self.skippedSoFar = count } },
-                                                          cancel: token) { value in
+                                                          stage: stageReporter(), cancel: token) { value in
                         Task { @MainActor in
                             chosen.forEach { $0.state = .working(value) }
                             self.progress = value
@@ -685,12 +753,15 @@ final class AppModel: ObservableObject {
                         defer { completed += item.trimmedDuration }
                         do {
                             skippedSoFar = 0
+                            startStages(chosen.count > 1 ? "Ripping \(item.title.name) (\(n + 1) of \(chosen.count))"
+                                                         : "Ripping \(item.title.name)")
+                            beginStage("Getting the drive ready", detail: waitingForDrive)
                             let outcome = try await ripper.rip(RipItem(title: item.title, edit: item.edit, audioStreamIDs: item.audioIDs,
                                                                       subtitleStreamIDs: subtitlesOn ? item.subtitleIDs : []),
                                                                profile: profile, settings: settings, outputDir: folder,
                                                                naming: naming, asExtra: naming != nil && item !== mainItem,
                                                                skipLimit: skipLimit, onSkip: { count in Task { @MainActor in self.skippedSoFar = count } },
-                                                               cancel: token) { value in
+                                                               stage: stageReporter(), cancel: token) { value in
                                 Task { @MainActor in
                                     report(value, to: item, share: 1 / Double(chosen.count), base: Double(n) / Double(chosen.count))
                                     self.ripAdvanced(done: before + value * item.trimmedDuration)

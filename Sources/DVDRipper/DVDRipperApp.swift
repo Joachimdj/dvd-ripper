@@ -47,7 +47,7 @@ struct DVDRipperApp: App {
 ///     otherwise); use it with DVDRIPPER_STAY=1, since the eject goes on after the report is printed
 ///   DVDRIPPER_STAY=1 keeps the app open after a scripted rip, and DVDRIPPER_SHOW_FAILURE=1 opens the explanation of a
 ///     failed title (both for screenshots)
-///   DVDRIPPER_DEBUG=1 prints what was decided about copy protection
+///   DVDRIPPER_DEBUG=1 prints what was decided about copy protection, and each step the stage box shows ("[stage] …")
 @MainActor
 enum TestHooks {
     static func run(on model: AppModel) async {

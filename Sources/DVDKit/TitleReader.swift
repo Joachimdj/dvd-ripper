@@ -233,8 +233,10 @@ enum ProtectionCheck {
 
     /// Decides how a disc can be read: straight from its files, through libdvdread/libdvdcss, or not at all.
     /// `source` is what libdvdread opens: the mounted disc or folder, or the ISO file itself.
-    static func evaluate(videoTS: URL, source: URL, plan: [Sample]? = nil) -> (access: DiscAccess, reader: DVDReader?) {
+    static func evaluate(videoTS: URL, source: URL, plan: [Sample]? = nil,
+                         stage: StageReport? = nil) -> (access: DiscAccess, reader: DVDReader?) {
         let env = ProcessInfo.processInfo.environment
+        stage?("Checking for copy protection", "Reads a few small samples from the film")
         func note(_ text: @autoclosure () -> String) {
             if env["DVDRIPPER_DEBUG"] != nil { try? FileHandle.standardError.write(contentsOf: Data("[unlock] \(text())\n".utf8)) }
         }
@@ -248,6 +250,9 @@ enum ProtectionCheck {
             return (.locked(libraryInstalled: false), nil)
         }
         note("libdvdread \(library.libdvdreadPath), libdvdcss \(library.libdvdcssPath ?? "not found")")
+        // The disc's keys are fetched when the first sector is read through the library, which is inside the check below:
+        // on some drives that takes a minute or more, and nothing else is visible meanwhile.
+        stage?("Unlocking with libdvdcss", "Fetches the disc's keys and checks that the data is intact. Some drives need a minute or more")
         guard let reader = library.makeReader(path: source.path) else {
             note("libdvdread could not open the source")
             return (.locked(libraryInstalled: true), nil)

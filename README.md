@@ -213,6 +213,13 @@ The command-line `dvdtool` is not affected: it runs with the permissions of the 
 
 ## Using it
 
+While it reads a disc, rips or ejects, a **stage box** lists the steps so far with what each took, and the one that is
+running with what it is doing: *Opening the disc, Reading titles and chapters, Checking for copy protection, Unlocking with
+libdvdcss* (fetching the disc's keys can take a minute or more on some drives), and for a rip *Getting the drive ready,
+Analysing the video and sound, Reading the disc and encoding, Adding subtitles*. It stands in the middle of the window
+while a disc loads and above the footer during a rip. *Getting the drive ready* is the wait for anything else still reading
+the disc, such as a preview picture. `DVDRIPPER_DEBUG=1` prints the same steps as `[stage]` lines.
+
 1. **Load Disc**: insert a DVD or Blu-ray (it loads automatically), or use *Load Disc ▸ Open Disc Folder / ISO Image*, or
    drop a folder or ISO on the window.
 2. Tick the titles to rip (playlists on a Blu-ray). The longest is selected for you; short ones (under 30 s, usually menus) are hidden.

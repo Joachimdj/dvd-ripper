@@ -133,25 +133,28 @@ public final class Ripper {
     /// is in the result.
     public func rip(_ item: RipItem, profile: OutputProfile, settings: EncodeSettings, outputDir: URL,
                     naming: PlexNaming? = nil, asExtra: Bool = false, skipLimit: Int = 0, onSkip: ((Int) -> Void)? = nil,
-                    cancel: CancelToken, progress: @escaping (Double) -> Void) async throws -> RipResult {
+                    stage: StageReport? = nil, cancel: CancelToken,
+                    progress: @escaping (Double) -> Void) async throws -> RipResult {
         try await ripSegments([item], baseName: "\(disc.name) - \(item.title.name)", profile: profile, settings: settings,
                               outputDir: outputDir, naming: naming, asExtra: asExtra, skipLimit: skipLimit, onSkip: onSkip,
-                              cancel: cancel, progress: progress)
+                              stage: stage, cancel: cancel, progress: progress)
     }
 
     /// Joins several titles into one file, in the given order. Trims are ignored; crop, colour and watermark
     /// come from the first item.
     public func ripMerged(_ items: [RipItem], profile: OutputProfile, settings: EncodeSettings, outputDir: URL,
                           naming: PlexNaming? = nil, skipLimit: Int = 0, onSkip: ((Int) -> Void)? = nil,
-                          cancel: CancelToken, progress: @escaping (Double) -> Void) async throws -> RipResult {
+                          stage: StageReport? = nil, cancel: CancelToken,
+                          progress: @escaping (Double) -> Void) async throws -> RipResult {
         try await ripSegments(items, baseName: "\(disc.name) - merged", profile: profile, settings: settings,
                               outputDir: outputDir, naming: naming, asExtra: false, skipLimit: skipLimit, onSkip: onSkip,
-                              cancel: cancel, progress: progress)
+                              stage: stage, cancel: cancel, progress: progress)
     }
 
     private func ripSegments(_ items: [RipItem], baseName: String, profile: OutputProfile, settings: EncodeSettings,
                              outputDir: URL, naming: PlexNaming?, asExtra: Bool, skipLimit: Int, onSkip: ((Int) -> Void)?,
-                             cancel: CancelToken, progress: @escaping (Double) -> Void) async throws -> RipResult {
+                             stage: StageReport?, cancel: CancelToken,
+                             progress: @escaping (Double) -> Void) async throws -> RipResult {
         guard let first = items.first else { throw DVDError.message("Nothing to rip.") }
 
         // Where the file goes. Plex naming applies to video files only (not audio or disc copies).
@@ -199,6 +202,7 @@ public final class Ripper {
             reader.maxSkips = skipLimit
             reader.onSkip = onSkip.map { callback in { _ in callback(dvdReaders.reduce(0) { $0 + $1.skippedSectors.count }) } }
         }
+        stage?("Analysing the video and sound", "Reads the start of the title to find its streams")
         let probe = try await self.probe(segments[0].reader, segments[0].plan)
         // The output -ss. A copied Blu-ray starts exactly on its first keyframe, so nothing is skipped (ffmpeg judges
         // a picture by its decoding time, which lies before its display time, and would drop that keyframe).
@@ -309,6 +313,13 @@ public final class Ripper {
         let progressFrameRate: Double? = copiedSubtitles.isEmpty || profile.container.isAudioOnly ? nil
             : (settings.videoCodec == .copy ? nil : settings.frameRate) ?? probe.video.map(\.frameRate).flatMap { $0 > 0 ? $0 : nil }
 
+        if profile.container.isAudioOnly {
+            stage?("Reading the disc and converting the sound", "Both happen at the same time")
+        } else if settings.videoCodec == .copy {
+            stage?("Copying from the disc", "The picture is not encoded again, so this goes as fast as the disc reads")
+        } else {
+            stage?("Reading the disc and encoding", "Both happen at the same time; the disc is usually the slower of the two")
+        }
         let result: RunResult
         do {
             result = try await FFmpegRunner.run(
@@ -335,6 +346,7 @@ public final class Ripper {
 
         if let tap {
             let found = tap.finish()
+            stage?("Adding subtitles", "A quick copy; the video is not encoded again")
             try await addSubtitles(found, to: videoOutput, as: output, title: first.title, probe: probe,
                                    directory: subtitleDirectory, cancel: cancel)
         }

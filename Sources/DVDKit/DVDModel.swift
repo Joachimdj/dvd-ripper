@@ -11,6 +11,9 @@ public enum DVDError: LocalizedError {
     case discLocked(String)
     /// The drive could not read a part of the disc (damage, dirt, or areas made unreadable on purpose).
     case unreadable(String)
+    /// A rip met more unreadable sectors than the Skip setting allows. `places` lists the ones found so far. A rip that had
+    /// got far enough keeps what it read (see `RipResult.stoppedEarly`); one that stopped near the start fails with this.
+    case tooDamaged(limit: Int, places: String, titleSet: Int)
     case ffmpegMissing
     case ffmpegFailed(String)
     case cancelled
@@ -28,6 +31,8 @@ public enum DVDError: LocalizedError {
             return "macOS is not letting DVD Ripper read “\(name)”: the app has not been given permission to open its files."
         case .discLocked(let message):
             return message
+        case .tooDamaged:
+            return "\(damageFacts), so it is too damaged to copy cleanly. Wipe the disc, try another drive, or allow more skipped sectors (the Skip setting); each one costs the drive minutes of retrying."
         case .unreadable(let where_):
             return "The drive could not read \(where_). It retried for a long while and gave up, so that part of the disc is unreadable: it may be dirty or scratched, or have a part made unreadable on purpose."
         case .ffmpegMissing:
@@ -43,9 +48,20 @@ public enum DVDError: LocalizedError {
 }
 
 extension DVDError {
+    /// For `.tooDamaged`: what was found, without the advice ("The disc has more than 10 unreadable sectors in this title (...)").
+    public var damageFacts: String {
+        guard case .tooDamaged(let limit, let places, let titleSet) = self else { return errorDescription ?? "" }
+        return "The disc has more than \(limit) unreadable sectors in this title (unreadable so far: sectors \(places) of title set \(titleSet))"
+    }
+
     /// What the user can try, in plain words (empty when there is nothing useful to add).
     public var advice: [String] {
         switch self {
+        case .tooDamaged:
+            return ["Wipe the disc clean with a soft cloth, from the centre outwards, and rip it again.",
+                    "If the damage is at the end (the end credits, say), open Edit and set the end of the title before it.",
+                    "Raise the limit under Preferences ▸ Damaged DVDs; each unreadable sector costs the drive minutes of retrying.",
+                    "Try another drive."]
         case .copyProtected:
             return ["If libdvdread and libdvdcss are not installed, run “brew install libdvdread libdvdcss” in Terminal and press Check again.",
                     "Wipe the disc clean with a soft cloth, from the centre outwards: a dirty disc cannot be unlocked.",
@@ -191,12 +207,24 @@ public struct SkippedSector: Hashable {
     public let seconds: TimeInterval
 }
 
+/// A rip that ended before the end of the film because the disc had more unreadable sectors than the Skip setting allows. What
+/// was read up to then was kept (finished as a proper file), and the file is marked incomplete.
+public struct StoppedEarly {
+    public let error: DVDError
+    /// How far into the film the file reaches, in seconds (an estimate: a cell's time is spread evenly over its sectors).
+    public let seconds: TimeInterval
+    /// The length the file would have had.
+    public let total: TimeInterval
+}
+
 /// What a rip produced: the file, and the unreadable sectors that were skipped to get it (none for a clean disc).
 public struct RipResult {
     public let url: URL
     public let skipped: [SkippedSector]
     /// Unreadable sectors that lay in gaps between the disc's video blocks and were never read: not part of the film.
     public var passedOver = 0
+    /// Set when the rip stopped before the end of the film (too many unreadable sectors) and the file holds only the start.
+    public var stoppedEarly: StoppedEarly?
 
     /// A line for the summary when gaps were passed over (not a warning: nothing is missing from the film).
     public var passedOverNote: String? {
@@ -205,6 +233,23 @@ public struct RipResult {
 
     /// A plain-language account of the damage, nil when nothing was skipped. Neighbouring sectors are listed as one spot.
     public var warning: String? {
+        var parts: [String] = []
+        if let early = stoppedEarly {
+            parts.append("Incomplete: the rip stopped at about \(formatDuration(early.seconds)) of \(formatDuration(early.total)). \(early.error.damageFacts). The file holds the film up to there; the rest is missing.")
+        }
+        if stoppedEarly != nil {
+            // The places are already told above (and the estimate of a sector's time is cruder than the file's own length).
+            if !skipped.isEmpty {
+                let n = skipped.count
+                parts.append("\(n) unreadable sector\(n == 1 ? "" : "s") (\(n * 2) KB) \(n == 1 ? "was" : "were") left out on the way: expect a short glitch in picture or sound at each; the rest up to the end of the file is intact.")
+            }
+        } else if let skips = skippedWarning {
+            parts.append(skips)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    private var skippedWarning: String? {
         guard !skipped.isEmpty else { return nil }
         var spots: [(first: Int, last: Int, seconds: TimeInterval)] = []
         for item in skipped.sorted(by: { $0.seconds < $1.seconds || ($0.seconds == $1.seconds && $0.sector < $1.sector) }) {

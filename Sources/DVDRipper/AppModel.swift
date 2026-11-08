@@ -77,6 +77,8 @@ final class TitleItem: ObservableObject, Identifiable {
     @Published var state: RipState = .idle
     /// What a finished rip had to leave out (unreadable sectors), nil when it was clean.
     @Published var warning: String?
+    /// The rip stopped before the end of the film (too many unreadable sectors) and kept what it had read.
+    @Published var incomplete = false
     /// Why the rip of this title failed (shown when the red "Failed" mark is clicked).
     @Published var failure: RipFailure?
     var probe: StreamProbe?
@@ -682,7 +684,7 @@ final class AppModel: ObservableObject {
         skippedSoFar = 0
         noticeMessage = nil
         lastFailure = nil
-        chosen.forEach { $0.warning = nil; $0.failure = nil }
+        chosen.forEach { $0.warning = nil; $0.failure = nil; $0.incomplete = false }
         activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated],
                                                          reason: "Ripping a disc")
 
@@ -702,6 +704,8 @@ final class AppModel: ObservableObject {
             var failures = 0
             var cancelled = false
             var warnings: [String] = []
+            /// The files that hold only the start of the film (the disc had too many unreadable sectors).
+            var incomplete: [URL] = []
             var passedOver = 0
             var lastReported = -1.0
 
@@ -740,7 +744,8 @@ final class AppModel: ObservableObject {
                     }
                     let url = outcome.url
                     passedOver += outcome.passedOver
-                    chosen.forEach { $0.state = .done(url); $0.warning = outcome.warning }
+                    chosen.forEach { $0.state = .done(url); $0.warning = outcome.warning; $0.incomplete = outcome.stoppedEarly != nil }
+                    if outcome.stoppedEarly != nil { incomplete.append(url) }
                     if let text = outcome.warning { warnings.append("The merged file: " + text) }
                     done.append(url)
                     mainURL = url
@@ -771,6 +776,8 @@ final class AppModel: ObservableObject {
                             passedOver += outcome.passedOver
                             item.state = .done(url)
                             item.warning = outcome.warning
+                            item.incomplete = outcome.stoppedEarly != nil
+                            if outcome.stoppedEarly != nil { incomplete.append(url) }
                             if let text = outcome.warning { warnings.append("\(item.title.name): " + text) }
                             done.append(url)
                             if item === mainItem { mainURL = url }
@@ -821,8 +828,16 @@ final class AppModel: ObservableObject {
                     summary = (summary ?? "Done") + " · with skipped sectors"
                     noticeMessage = warnings.joined(separator: "\n\n") + "\n\nThe unreadable parts could not be recovered. If this disc matters, clean it and rip it again."
                 }
-                NSSound(named: "Glass")?.play()
-                shouldEject = ejectAfter
+                if !incomplete.isEmpty {
+                    // Not a finished rip: say so first, keep the disc in, and say what to do about it.
+                    let names = incomplete.map(\.lastPathComponent).joined(separator: ", ")
+                    summary = "Incomplete: \(names), the disc has too many unreadable sectors"
+                    noticeMessage = warnings.joined(separator: "\n\n")
+                        + "\n\nWhat to do: wipe the disc clean and rip it again; or open Edit and set the end of the title before the damage; or raise the limit under Preferences ▸ Damaged DVDs (each unreadable sector costs the drive minutes of retrying). The disc is left in the drive."
+                } else {
+                    NSSound(named: "Glass")?.play()
+                    shouldEject = ejectAfter
+                }
             } else {
                 summary = "\(done.count) done, \(failures) failed."
             }

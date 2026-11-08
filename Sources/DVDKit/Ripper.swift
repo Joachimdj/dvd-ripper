@@ -320,12 +320,23 @@ public final class Ripper {
         } else {
             stage?("Reading the disc and encoding", "Both happen at the same time; the disc is usually the slower of the two")
         }
+        // Too many unreadable sectors: reading stops there, but ffmpeg gets the end of its input as if the film were over, so it
+        // finishes a proper file from what it has (a rip that fails at 98 % is worth far more as a file than as nothing).
+        let early = EarlyStop()
         let result: RunResult
         do {
             result = try await FFmpegRunner.run(
                 ffmpeg, args,
                 feed: { handle in
-                    for segment in segments { try segment.reader.stream(segment.plan, to: handle, maxBytes: nil, tap: tap, cancel: { cancel.isCancelled }) }
+                    for (index, segment) in segments.enumerated() {
+                        do {
+                            try segment.reader.stream(segment.plan, to: handle, maxBytes: nil, tap: tap, cancel: { cancel.isCancelled })
+                        } catch let error as DVDError {
+                            guard case .tooDamaged = error else { throw error }
+                            early.set(error, segment: index)
+                            return
+                        }
+                    }
                 },
                 onProgress: { progress(min(1, $0 / max(total, 1)) * share) },
                 frameRate: progressFrameRate,
@@ -344,11 +355,45 @@ public final class Ripper {
             throw DVDError.ffmpegFailed(Self.tail(result.stderr))
         }
 
+        var stopped: StoppedEarly?
+        if let (error, index) = early.value {
+            // How far into the film it got: the title position of the last sector the reader gave up on.
+            var at: TimeInterval = 0
+            for (n, segment) in segments.enumerated() {
+                if n < index { at += segment.length; continue }
+                if let dvd = segment.reader as? TitleReader, let last = dvd.skippedSectors.map(\.seconds).max() {
+                    at += min(max(0, last - segment.from), segment.length)
+                }
+                break
+            }
+            // A stretch too short to be worth keeping (the disc gave up near the start) is a failure, as it always was.
+            guard at >= 30, at >= total * 0.05 else {
+                try? FileManager.default.removeItem(at: videoOutput)
+                throw error
+            }
+            stopped = StoppedEarly(error: error, seconds: at, total: total)
+        }
+
         if let tap {
             let found = tap.finish()
             stage?("Adding subtitles", "A quick copy; the video is not encoded again")
             try await addSubtitles(found, to: videoOutput, as: output, title: first.title, probe: probe,
                                    directory: subtitleDirectory, cancel: cancel)
+        }
+        // An incomplete file says so in its name, so it is not taken for the whole film ("Title - incomplete.mkv"; with Plex
+        // naming it reads as another version of the movie).
+        var finalURL = output
+        if stopped != nil {
+            let renamed = Self.uniqueURL(destination, baseName + " - incomplete", profile.fileExtension, separator: versionSeparator)
+            do {
+                try FileManager.default.moveItem(at: output, to: renamed)
+                finalURL = renamed
+            } catch {}
+            // The place the rip stopped at is an estimate (a cell's time is spread evenly over its sectors, and a stretch of
+            // credits holds far fewer sectors per second than a battle); the file's own length is what the user will go by.
+            if let early = stopped, let real = await fileDuration(finalURL), real > 0, real <= early.total + 1 {
+                stopped = StoppedEarly(error: early.error, seconds: real, total: early.total)
+            }
         }
         progress(1)
 
@@ -363,7 +408,8 @@ public final class Ripper {
             }
             base += segment.length
         }
-        return RipResult(url: output, skipped: skipped, passedOver: dvdReaders.reduce(0) { $0 + $1.gapSectorsPassed })
+        return RipResult(url: finalURL, skipped: skipped, passedOver: dvdReaders.reduce(0) { $0 + $1.gapSectorsPassed },
+                         stoppedEarly: stopped)
     }
 
     /// Muxes the collected VobSub tracks into the finished video (a quick copy, no re-encoding).
@@ -422,6 +468,15 @@ public final class Ripper {
 
     // MARK: Helpers
 
+    /// The length of a finished file in seconds, nil when ffprobe cannot tell.
+    private func fileDuration(_ url: URL) async -> TimeInterval? {
+        guard let result = try? await FFmpegRunner.run(
+                ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", url.path],
+                cancel: CancelToken()),
+              result.status == 0 else { return nil }
+        return Double(String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     static func uniqueURL(_ directory: URL, _ base: String, _ ext: String, separator: String = " ") -> URL {
         let clean = base.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         func candidate(_ n: Int) -> URL {
@@ -436,5 +491,24 @@ public final class Ripper {
     static func tail(_ text: String) -> String {
         let lines = text.split(separator: "\n").suffix(6)
         return lines.isEmpty ? "ffmpeg stopped without a message." : lines.joined(separator: "\n")
+    }
+}
+
+/// Set by the thread that feeds ffmpeg when the disc has more unreadable sectors than the Skip setting allows; read by the rip
+/// once ffmpeg has finished.
+private final class EarlyStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: (error: DVDError, segment: Int)?
+
+    func set(_ error: DVDError, segment: Int) {
+        lock.lock()
+        stored = (error, segment)
+        lock.unlock()
+    }
+
+    var value: (error: DVDError, segment: Int)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
     }
 }

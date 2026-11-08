@@ -531,7 +531,7 @@ public final class TitleReader: TitleSource {
                 skipLock.unlock()
                 onSkip?(total)
                 if total > maxSkips {
-                    throw DVDError.message("The disc has more than \(maxSkips) unreadable sectors in this title (unreadable so far: sectors \(describeSkips()) of title set \(title.vts)), so it is too damaged to copy cleanly. Wipe the disc, try another drive, or allow more skipped sectors (the Skip setting); each one costs the drive minutes of retrying.")
+                    throw DVDError.tooDamaged(limit: maxSkips, places: describeSkips(), titleSet: title.vts)
                 }
             } catch {
                 throw DVDError.copyProtected

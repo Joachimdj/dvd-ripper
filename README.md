@@ -89,7 +89,13 @@ first, with "The drive could not read sector N of title set M"):
   re-read sector by sector and the next few thousand sectors in small pieces, since damage comes in patches. A sector that
   failed once is not asked for again.
 - A hole in the sound is filled with silence, so the sound after it stays in step with the picture (checked against a clean rip).
-- More than the limit stops the rip, with the reason, and leaves no file.
+- More than the limit stops the reading, with the reason. A rip that had got at least 30 seconds and 5 % into the film does
+  not throw that away: ffmpeg is given the end of its input and finishes a proper file from what was read, which is saved as
+  `Title - incomplete.mkv` (with Plex naming `Movie (Year) - incomplete.mkv`, another version of the movie). The title is marked
+  orange *Incomplete*, an alert says how far the file reaches (its own length, measured) and what to do (clean the disc and
+  rip again, set the end of the title before the damage under *Edit*, or raise the limit), and the disc is left in the drive.
+  A rip that stops sooner than that fails and leaves no file, as before. (A rip that reached 98.6 % of a film once threw the whole
+  hour away.)
 - At the end the rip says where it happened: an alert in the app (and an orange "Done, with gaps" mark on the title), a
   `WARNING` line on the command line. Places are given as times in the finished file ("about 0:19 (sector 1500)"); the time
   is an estimate, spread evenly over the cell the sector is in, and was within a second of the real place in the test.

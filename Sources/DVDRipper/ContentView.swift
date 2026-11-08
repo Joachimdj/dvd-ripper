@@ -283,7 +283,7 @@ struct TitleRow: View {
                 .disabled(model.isRipping || model.ripper == nil || model.profile.container.isDiscCopy)
                 .help("Trim, crop, adjust colour, add a watermark, take snapshots")
 
-            StatusView(state: item.state, warning: item.warning, failure: item.failure).frame(width: 110, alignment: .trailing)
+            StatusView(state: item.state, warning: item.warning, incomplete: item.incomplete, failure: item.failure).frame(width: 110, alignment: .trailing)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -348,6 +348,8 @@ extension TitleRow {
 struct StatusView: View {
     let state: RipState
     var warning: String?
+    /// The file holds only the start of the film (the rip stopped at too many unreadable sectors).
+    var incomplete = false
     var failure: RipFailure?
     @State private var showFailure = ProcessInfo.processInfo.environment["DVDRIPPER_SHOW_FAILURE"] != nil
 
@@ -362,7 +364,9 @@ struct StatusView: View {
             }
         case .done(let url):
             Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
-                if let warning {
+                if incomplete {
+                    Label("Incomplete", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).help(warning ?? "The file holds only the start of the film")
+                } else if let warning {
                     Label("Done, with gaps", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).help(warning)
                 } else {
                     Label("Done", systemImage: "checkmark.circle.fill").foregroundStyle(.green)

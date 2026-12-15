@@ -1,22 +1,65 @@
 import DVDKit
 import Foundation
 
-// A small command-line front end to DVDKit, handy for scripting and for testing without the app.
-//   dvdtool scan  <disc|VIDEO_TS|BDMV|iso> [--all]               (--all also lists Blu-ray playlists that were hidden, and why)
-//   dvdtool rip   <disc|VIDEO_TS|iso> --title N [--profile id] [--out dir] [--start s] [--end s] [--audio N]
-//                 [--crop L,T,R,B] [--watermark text] [--merge 1,2,3]
-//                 [--audio 0,1] [--subs 0,1]                        (tracks to keep; subtitles need MKV)
-//                 [--plex "Title" [--year 2006] [--extra]]     (Plex folder and file names)
-//   dvdtool crop  <disc|VIDEO_TS|iso> [--title N] [--at seconds]     (detect black bars)\n//   dvdtool libs                         (are libdvdread / libdvdcss / libaacs and a KEYDB.cfg found?)
-//   [--keydb path/to/KEYDB.cfg]          (Blu-ray: key file for AACS-encrypted discs; you supply it)
-//                 [--skip N]                                     (DVD: leave out up to N unreadable sectors instead of stopping)
-//   dvdtool navwalk <disc> [--title N] [--cell C] [--steps K] [--sequential --until SECTOR]  (diagnostic: follow the video blocks' navigation pointers, show gaps)
-//   dvdtool sectormap <disc> [--title N] --from S --to S  (diagnostic: what each sector of a range is)
-//   dvdtool hold  <disc> [seconds]       (loads a disc like the app, waits, reads again, waits: to check that the drive is let go)
-//   dvdtool profiles
+// dvdtool: a command-line front end to DVDKit, for scripting and for testing without the app.
+// `dvdtool help` lists every command and option.
+
+let usage = """
+dvdtool: rip DVDs and Blu-ray discs from the command line.
+
+Usage:
+  dvdtool <command> [<disc>] [options]
+
+<disc> is a mounted disc, a VIDEO_TS or BDMV folder (or the folder that holds one), or an ISO image.
+Blu-ray playlists are numbered as on the disc: PLAYLIST/00800.mpls is title 800.
+
+Commands:
+  scan <disc> [--all]         List titles with chapters, audio and subtitle tracks.
+                              --all also lists the Blu-ray playlists that were hidden, and why.
+  rip <disc> [options]        Rip a title, or merge several, to a file (options below).
+  crop <disc> [--title N] [--at SECONDS]
+                              Detect black bars.
+  profiles                    List the output format ids for --profile.
+  libs                        Show whether libdvdread, libdvdcss, libaacs and a KEYDB.cfg were found.
+  help                        Show this text.
+
+Rip options:
+  --title N                   Title to rip (default: the longest).
+  --profile ID                Output format (default: mp4-h264; see `dvdtool profiles`).
+  --out DIR                   Output folder (default: the current folder).
+  --start S  --end S          Trim to this stretch, in seconds.
+  --crop L,T,R,B              Crop margins, in pixels.
+  --watermark TEXT            Burn in a text watermark.
+  --brightness B              Brightness, from -1 to 1.
+  --rotate DEGREES            Rotate by 90, 180 or 270 degrees.
+  --crf N  --height N  --fps N
+                              Override the profile's quality, maximum height and frame rate.
+  --hw                        Use hardware (VideoToolbox) encoding.
+  --audio 0,1  --subs 0,2     Tracks to keep, by position in `scan` (the first is 0). Subtitles need MKV.
+  --merge 1,2,3               Join these titles, in order, into one file.
+  --plex TITLE [--year Y] [--extra]
+                              Name and place the file for Plex; --extra files it under "Other".
+  --skip N                    DVD: leave out up to N unreadable sectors instead of stopping.
+
+Global options:
+  --keydb PATH                Blu-ray: the KEYDB.cfg to use for AACS-encrypted discs (you supply it).
+
+Diagnostics:
+  navwalk <disc> [--title N] [--cell C] [--steps K] [--sequential --until SECTOR]
+                              Follow the video blocks' navigation pointers and show any gaps.
+  sectormap <disc> [--title N] --from SECTOR --to SECTOR
+                              Show what each sector of a range is.
+  hold <disc> [SECONDS]       Load a disc like the app, idle, read again, idle: checks that the drive is let go.
+"""
+
+// MARK: - Helpers
+
+func printError(_ text: String) {
+    try? FileHandle.standardError.write(contentsOf: Data(text.utf8))
+}
 
 func fail(_ message: String) -> Never {
-    try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
+    printError(message + "\n")
     exit(1)
 }
 
@@ -25,12 +68,23 @@ func option(_ name: String, in args: [String]) -> String? {
     return args[i + 1]
 }
 
+func intOption(_ name: String, in args: [String]) -> Int? { option(name, in: args).flatMap { Int($0) } }
+func doubleOption(_ name: String, in args: [String]) -> Double? { option(name, in: args).flatMap { Double($0) } }
+
+// MARK: - Commands that need no disc
+
 // Piping into `head` must not kill the program before it has detached the disc image it mounted.
 signal(SIGPIPE, SIG_IGN)
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let command = args.first else {
-    fail("usage: dvdtool scan|rip|profiles ...")
+    printError(usage + "\n")
+    exit(1)
+}
+
+if ["help", "--help", "-h"].contains(command) {
+    print(usage)
+    exit(0)
 }
 
 if command == "profiles" {
@@ -54,10 +108,26 @@ if command == "libs" {
     exit(0)
 }
 
+// MARK: - Commands that work on a disc
+
+guard ["scan", "rip", "crop", "navwalk", "sectormap", "hold"].contains(command) else {
+    fail("unknown command '\(command)'; run `dvdtool help` for the list")
+}
 guard args.count >= 2 else { fail("usage: dvdtool \(command) <disc|VIDEO_TS|iso> ...") }
+
 let disc: DVDDisc
 do { disc = try DiscSource.open(URL(fileURLWithPath: args[1])) } catch { fail("error: \(error.localizedDescription)") }
 defer { disc.close() }
+
+func requireTitle(_ number: Int) -> DVDTitle {
+    guard let title = disc.titles.first(where: { $0.number == number }) else { fail("no title \(number)") }
+    return title
+}
+
+/// The title named by `--title`, or the longest one.
+func selectedTitle() -> DVDTitle {
+    requireTitle(intOption("--title", in: args) ?? disc.mainTitle?.number ?? 1)
+}
 
 switch command {
 case "scan":
@@ -90,21 +160,23 @@ case "scan":
     }
 
 case "navwalk":
-    let n = option("--title", in: args).flatMap { Int($0) } ?? disc.mainTitle?.number ?? 1
-    guard let title = disc.titles.first(where: { $0.number == n }) else { fail("no title \(n)") }
-    let steps = option("--steps", in: args).flatMap { Int($0) } ?? 60
-    let cell = option("--cell", in: args).flatMap { Int($0) } ?? 1
-    let until = option("--until", in: args).flatMap { Int($0) } ?? Int.max
-    do { for line in try disc.navigationWalk(title: title, steps: steps, cell: cell, sequential: args.contains("--sequential"), until: until) { print(line) } } catch { fail("error: \(error.localizedDescription)") }
+    let title = selectedTitle()
+    let steps = intOption("--steps", in: args) ?? 60
+    let cell = intOption("--cell", in: args) ?? 1
+    let until = intOption("--until", in: args) ?? Int.max
+    do {
+        for line in try disc.navigationWalk(title: title, steps: steps, cell: cell, sequential: args.contains("--sequential"), until: until) { print(line) }
+    } catch { fail("error: \(error.localizedDescription)") }
 
 case "sectormap":
     // A diagnostic: what each sector of a range is. Reads them all, so keep the range to places known to be readable.
-    let n = option("--title", in: args).flatMap { Int($0) } ?? disc.mainTitle?.number ?? 1
-    guard let title = disc.titles.first(where: { $0.number == n }),
-          let from = option("--from", in: args).flatMap({ Int($0) }), let to = option("--to", in: args).flatMap({ Int($0) }), to >= from else {
+    guard let from = intOption("--from", in: args), let to = intOption("--to", in: args), to >= from else {
         fail("usage: dvdtool sectormap <disc> [--title N] --from SECTOR --to SECTOR")
     }
-    do { for line in try disc.sectorMap(title: title, from: from, to: to) { print(line) } } catch { fail("error: \(error.localizedDescription)") }
+    let title = selectedTitle()
+    do {
+        for line in try disc.sectorMap(title: title, from: from, to: to) { print(line) }
+    } catch { fail("error: \(error.localizedDescription)") }
 
 case "hold":
     // A diagnostic: while a disc is loaded macOS can't eject it if this program still has the drive open. The drive is
@@ -129,9 +201,8 @@ case "hold":
 
 case "crop":
     guard let ripper = try? Ripper(disc: disc) else { fail("error: ffmpeg not found") }
-    let n = option("--title", in: args).flatMap { Int($0) } ?? disc.mainTitle?.number ?? 1
-    let at = option("--at", in: args).flatMap { Double($0) } ?? 5
-    guard let title = disc.titles.first(where: { $0.number == n }) else { fail("no title \(n)") }
+    let title = selectedTitle()
+    let at = doubleOption("--at", in: args) ?? 5
     let semaphore = DispatchSemaphore(value: 0)
     Task {
         do {
@@ -153,29 +224,29 @@ case "rip":
     // Plex layout: Movies/Title (Year)/Title (Year).ext; --extra puts the title in the movie's "Other" folder.
     var naming: PlexNaming?
     if let title = option("--plex", in: args) {
-        naming = PlexNaming(title: title, year: option("--year", in: args).flatMap { Int($0) })
+        naming = PlexNaming(title: title, year: intOption("--year", in: args))
     }
     let asExtra = args.contains("--extra")
-    let skipLimit = option("--skip", in: args).flatMap { Int($0) } ?? 0
+    let skipLimit = intOption("--skip", in: args) ?? 0
 
     var settings = profile.settings
-    if let value = option("--crf", in: args), let crf = Int(value) { settings.crf = crf }
-    if let value = option("--height", in: args), let h = Int(value) { settings.resolution = .maxHeight(h) }
-    if let value = option("--fps", in: args), let fps = Double(value) { settings.frameRate = fps }
+    if let crf = intOption("--crf", in: args) { settings.crf = crf }
+    if let height = intOption("--height", in: args) { settings.resolution = .maxHeight(height) }
+    if let fps = doubleOption("--fps", in: args) { settings.frameRate = fps }
     if args.contains("--hw") { settings.hardwareAcceleration = true }
 
     func item(for number: Int) -> RipItem {
-        guard let title = disc.titles.first(where: { $0.number == number }) else { fail("no title \(number)") }
+        let title = requireTitle(number)
         var edit = EditOptions()
-        if let v = option("--start", in: args), let s = Double(v) { edit.trimStart = s }
-        if let v = option("--end", in: args), let e = Double(v) { edit.trimEnd = e }
+        if let start = doubleOption("--start", in: args) { edit.trimStart = start }
+        if let end = doubleOption("--end", in: args) { edit.trimEnd = end }
         if let v = option("--crop", in: args) {
             let n = v.split(separator: ",").compactMap { Int($0) }
             if n.count == 4 { edit.crop = CropMargins(left: n[0], top: n[1], right: n[2], bottom: n[3]) }
         }
-        if let v = option("--watermark", in: args) { edit.watermark.text = v }
-        if let v = option("--brightness", in: args), let b = Double(v) { edit.brightness = b }
-        if let v = option("--rotate", in: args), let r = Int(v), let rotation = Rotation(rawValue: r) { edit.rotation = rotation }
+        if let text = option("--watermark", in: args) { edit.watermark.text = text }
+        if let brightness = doubleOption("--brightness", in: args) { edit.brightness = brightness }
+        if let degrees = intOption("--rotate", in: args), let rotation = Rotation(rawValue: degrees) { edit.rotation = rotation }
         // --audio 0,1 and --subs 0,2 pick tracks by their position in `dvdtool scan` (1st = 0).
         func picks<T>(_ flag: String, from list: [T], id: (T) -> Int) -> [Int] {
             guard let v = option(flag, in: args) else { return [] }
@@ -187,17 +258,26 @@ case "rip":
     }
 
     // Ctrl-C stops the rip cleanly (partial output is removed) instead of killing the process mid-write.
-let cancelToken = CancelToken()
-signal(SIGINT, SIG_IGN)
-let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-interrupt.setEventHandler { cancelToken.cancel() }
-interrupt.resume()
+    let cancelToken = CancelToken()
+    signal(SIGINT, SIG_IGN)
+    let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+    interrupt.setEventHandler { cancelToken.cancel() }
+    interrupt.resume()
 
-var last = -1
+    var lastPercent = -1
     let progress: (Double) -> Void = { p in
         let percent = Int(p * 100)
-        if percent != last { last = percent; try? FileHandle.standardError.write(contentsOf: Data("\r  \(percent)%".utf8)) }
+        if percent != lastPercent { lastPercent = percent; printError("\r  \(percent)%") }
     }
+    let onSkip: (Int) -> Void = { printError("\n  skipped an unreadable sector (\($0) so far)\n") }
+
+    /// Prints what a rip wants said (a stretch that was left out, sectors that were passed over) and returns the file.
+    func finish(_ result: RipResult) -> URL {
+        if let text = result.warning { printError("\nWARNING: \(text)\n") }
+        if let text = result.passedOverNote { printError("\nNote: \(text)\n") }
+        return result.url
+    }
+
     let semaphore = DispatchSemaphore(value: 0)
     Task {
         do {
@@ -208,26 +288,20 @@ var last = -1
                 url = try DiscCopier.copyFolder(disc, into: outDir, cancel: cancelToken, progress: progress)
             } else if let list = option("--merge", in: args) {
                 let items = list.split(separator: ",").compactMap { Int($0) }.map(item(for:))
-                let outcome = try await ripper.ripMerged(items, profile: profile, settings: settings, outputDir: outDir,
-                                                         naming: naming, skipLimit: skipLimit, onSkip: { try? FileHandle.standardError.write(contentsOf: Data("\n  skipped an unreadable sector (\($0) so far)\n".utf8)) },
-                                                         cancel: cancelToken, progress: progress)
-                url = outcome.url
-                if let text = outcome.warning { try? FileHandle.standardError.write(contentsOf: Data("\nWARNING: \(text)\n".utf8)) }
-                if let text = outcome.passedOverNote { try? FileHandle.standardError.write(contentsOf: Data("\nNote: \(text)\n".utf8)) }
+                url = finish(try await ripper.ripMerged(items, profile: profile, settings: settings, outputDir: outDir,
+                                                        naming: naming, skipLimit: skipLimit, onSkip: onSkip,
+                                                        cancel: cancelToken, progress: progress))
             } else {
-                guard let n = option("--title", in: args).flatMap({ Int($0) }) ?? disc.mainTitle?.number else { fail("no title") }
-                let outcome = try await ripper.rip(item(for: n), profile: profile, settings: settings, outputDir: outDir,
-                                                   naming: naming, asExtra: asExtra, skipLimit: skipLimit, onSkip: { try? FileHandle.standardError.write(contentsOf: Data("\n  skipped an unreadable sector (\($0) so far)\n".utf8)) },
-                                                   cancel: cancelToken, progress: progress)
-                url = outcome.url
-                if let text = outcome.warning { try? FileHandle.standardError.write(contentsOf: Data("\nWARNING: \(text)\n".utf8)) }
-                if let text = outcome.passedOverNote { try? FileHandle.standardError.write(contentsOf: Data("\nNote: \(text)\n".utf8)) }
+                guard let n = intOption("--title", in: args) ?? disc.mainTitle?.number else { fail("no title") }
+                url = finish(try await ripper.rip(item(for: n), profile: profile, settings: settings, outputDir: outDir,
+                                                  naming: naming, asExtra: asExtra, skipLimit: skipLimit, onSkip: onSkip,
+                                                  cancel: cancelToken, progress: progress))
             }
             print("\n→ \(url.path)")
         } catch {
             var text = "\nerror: \(error.localizedDescription)\n"
             if let advice = (error as? DVDError)?.advice, !advice.isEmpty { text += "\nWhat to try:\n" + advice.map { "  - " + $0 }.joined(separator: "\n") + "\n" }
-            try? FileHandle.standardError.write(contentsOf: Data(text.utf8))
+            printError(text)
             exit(2)
         }
         semaphore.signal()

@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: swift --version
+
+      - name: Build
+        run: swift build -c release
+
+      - name: Smoke-test dvdtool
+        run: |
+          .build/release/dvdtool help
+          .build/release/dvdtool profiles
+          .build/release/dvdtool libs
+
+      - name: Check the test scripts compile
+        run: python3 -m py_compile Tools/*.py

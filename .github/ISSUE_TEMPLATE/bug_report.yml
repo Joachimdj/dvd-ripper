@@ -1,0 +1,46 @@
+name: Bug report
+description: Something does not work, or a disc behaves oddly
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. Please do **not** attach copyrighted material, disc images, `KEYDB.cfg` files or keys, and do
+        not ask where to find keys: such issues will be closed.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: What kind of source?
+      options:
+        - DVD (disc)
+        - DVD (folder or ISO image)
+        - Blu-ray (disc)
+        - Blu-ray (folder or ISO image)
+        - Not about a disc
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "e.g. 15.1"
+    validations:
+      required: true
+  - type: textarea
+    id: libs
+    attributes:
+      label: Output of `build/dvdtool libs`
+      render: text
+  - type: textarea
+    id: details
+    attributes:
+      label: Failure details or `dvdtool scan` output
+      description: Use **Copy details** in the failure panel, or paste the output of `build/dvdtool scan <disc>`.
+      render: text

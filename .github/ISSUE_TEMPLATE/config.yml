@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting guide
+    url: https://github.com/Joachimdj/dvd-ripper/blob/main/docs/troubleshooting.md
+    about: A disc that will not load or unlock is often covered here.

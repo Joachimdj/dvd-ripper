@@ -5,7 +5,7 @@
 | Area | What is supported |
 | --- | --- |
 | **Input** | DVD discs, `VIDEO_TS` folders and ISO images; Blu-ray discs, `BDMV` folders and ISO images |
-| **Copy-protected discs** | CSS-scrambled DVDs through libdvdread and libdvdcss; AACS-encrypted Blu-rays through libaacs and your own `KEYDB.cfg` (see [Copy-protected discs](copy-protection.md)) |
+| **Third-party libraries** | Optional. Discs that need them are read through libraries you install yourself, where the law allows it (see [Copy-protected discs](copy-protection.md)) |
 | **Title list** | Selection with thumbnails, durations, chapters, aspect ratio, PAL/NTSC |
 | **Video formats** | MOV, MP4, AVI, FLV, MKV, WebM, MPEG, WMV, 3GP, VOB, DivX, ASF. MP4 and MKV are also available as H.265, and MKV as a fast copy without re-encoding |
 | **Audio formats** | MP3, WAV, OGG, M4A, WMA, AC3, FLAC |

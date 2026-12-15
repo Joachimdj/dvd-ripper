@@ -28,8 +28,6 @@ Blu-ray discs, disc folders and ISO images with its own parsers, and hands the p
 - **Editing**: trim, crop (with black-bar detection), brightness, contrast, saturation, hue, rotation, de-interlacing, text or
   image watermark, snapshots, and merging titles.
 - **Plex-ready naming**: `Movies/Title (Year)/Title (Year).mkv`, extras, and versions that never overwrite each other.
-- **Protected discs, without bundled decryption**: uses VideoLAN's libdvdread, libdvdcss and libaacs when you have installed
-  them, and your own `KEYDB.cfg` for Blu-ray. No keys are included or downloaded. See [Copy-protected discs](docs/copy-protection.md).
 - **Damaged discs**: skips a limited number of unreadable sectors, saves what was read if a disc gives up part-way, and says
   plainly when the drive is retrying. See [Damaged and unreadable discs](docs/damaged-discs.md).
 - **`dvdtool`**: the same engine on the command line, for scripting.
@@ -52,14 +50,9 @@ Tools/build_app.sh                 # builds build/DVD Ripper.app and build/dvdto
 open "build/DVD Ripper.app"
 ```
 
-Only if you want to open **copy-protected** discs, and where the law allows it (see the [legal notice](#legal-notice)):
-
-```bash
-brew install libdvdread libdvdcss      # CSS-scrambled DVDs
-brew install libaacs                   # AACS-encrypted Blu-rays; you supply your own KEYDB.cfg
-```
-
-The app finds these libraries at run time, so there is nothing to configure.
+DVD Ripper works with discs and disc images that are not copy-protected. It does not include or download any means of removing
+copy protection. How it deals with protected discs, and the legal background, is described in
+[Copy-protected discs](docs/copy-protection.md) (see also the [legal notice](#legal-notice)).
 
 ### Building from source
 
@@ -91,7 +84,7 @@ See the [command-line reference](docs/command-line.md).
 | [Feature reference](docs/features.md) | Formats, edits, presets and what is not included |
 | [Command line](docs/command-line.md) | `dvdtool` commands, options and examples |
 | [Blu-ray](docs/blu-ray.md) | Playlists, tracks, formats, speed, limits |
-| [Copy-protected discs](docs/copy-protection.md) | CSS and AACS: libraries, key file, what was and was not verified |
+| [Copy-protected discs](docs/copy-protection.md) | Legal background, and how optional third-party libraries are handled |
 | [Damaged and unreadable discs](docs/damaged-discs.md) | Skipping sectors, partial rips, drive stalls, failure reports |
 | [Troubleshooting](docs/troubleshooting.md) | Disc not showing up, unlocking problems, reporting an issue |
 | [Architecture](docs/architecture.md) | How the code is organised |
@@ -142,6 +135,6 @@ Plex, Blu-ray and other product names are trademarks of their owners; this proje
 
 ## Acknowledgements
 
-[FFmpeg](https://ffmpeg.org) does all the encoding. [libdvdread, libdvdcss](https://www.videolan.org/developers/libdvdcss.html)
-and [libaacs](https://www.videolan.org/developers/libaacs.html) are VideoLAN projects, loaded at run time. libdvdread's description
-of the DVD navigation data and the notes and parsers of libbluray were the references for the format code.
+[FFmpeg](https://ffmpeg.org) does all the encoding. libdvdread's description of the DVD navigation data and the notes and
+parsers of libbluray were the references for the format code. Thanks to [VideoLAN](https://www.videolan.org) for these libraries
+and for the optional ones that DVD Ripper can load at run time if you install them.

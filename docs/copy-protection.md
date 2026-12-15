@@ -2,13 +2,14 @@
 
 [← Documentation index](README.md)
 
-DVD Ripper contains **no decryption code and no keys of its own**. For protected discs it loads open-source libraries from
-VideoLAN at run time, the same ones VLC and HandBrake use, and reads the disc through them. If the libraries are not
-installed, protected discs are reported as such and ripping is disabled; unprotected discs work without them.
-
 > **Legal notice.** Laws on circumventing copy protection differ between countries, and in some it is not permitted even
-> for private copies. You are responsible for checking the rules where you live and for using DVD Ripper only with discs
-> you own. See also the [disclaimer in the README](../README.md#legal-notice).
+> for private copies. Do not use any of what is described on this page where it is prohibited. You are responsible for
+> checking the rules where you live and for using DVD Ripper only with discs you own. See also the
+> [disclaimer in the README](../README.md#legal-notice).
+
+DVD Ripper contains **no decryption code and no keys of its own**. It works without any of the libraries described below, and
+unprotected discs never use them. For a protected disc it can load open-source libraries from VideoLAN, which you install
+yourself, at run time. If they are not installed, a protected disc is reported as such and ripping is disabled.
 
 | Disc | Protection | Libraries | You also need |
 | --- | --- | --- | --- |
